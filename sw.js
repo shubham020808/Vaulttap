@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vaulttap-v46';
+const CACHE_NAME = 'vaulttap-v47';
 const SHELL_ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './icon.png'];
 const CDN_HOSTS = ['cdn.tailwindcss.com', 'unpkg.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 

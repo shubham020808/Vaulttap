@@ -2244,19 +2244,56 @@
       window.addEventListener('online', () => autoSyncIfNeeded(true));
 
       // Cloud Sync (RLS-protected reads)
+      function vtIsNetworkErr(err) {
+        if (!err) return false;
+        const msg = String(err.message || err || '');
+        return !navigator.onLine || /failed to fetch|network|load failed|timeout|err_internet|offline/i.test(msg);
+      }
+
+      async function vtRestoreLocalSnapshotToUi() {
+        const snap = typeof vtLoadOfflineSnapshot === 'function' ? vtLoadOfflineSnapshot() : null;
+        if (snap && state.docs.length === 0) {
+          state.docs = snap.docs || [];
+          state.packs = snap.packs || [];
+        }
+        state.isLoadingCloud = false;
+        renderAll();
+        try {
+          const localChanged = await ensureLocalUrlsLoaded();
+          if (localChanged) renderAll();
+          if (typeof updateLocalStorageBadge === 'function') updateLocalStorageBadge();
+        } catch (_) {}
+      }
+
       async function syncFromCloud() {
-        if (!sb || !state.user) return;
+        if (!sb || !state.user) return false;
+        if (!navigator.onLine) {
+          await vtRestoreLocalSnapshotToUi();
+          if (typeof vtShowOfflinePopup === 'function') vtShowOfflinePopup();
+          return false;
+        }
         try {
           const [dRes, pRes, lRes] = await Promise.all([
             sb.from('documents').select('*').order('created_at', { ascending: false }),
             sb.from('packs').select('*').order('created_at', { ascending: false }),
             sb.from('safe_links').select('*').order('created_at', { ascending: false })
           ]);
-          if (dRes.error) showToast('Could not load documents: ' + dRes.error.message, 'warning');
+          if (dRes.error) {
+            if (vtIsNetworkErr(dRes.error)) {
+              await vtRestoreLocalSnapshotToUi();
+              if (typeof vtShowOfflinePopup === 'function') vtShowOfflinePopup();
+              return false;
+            }
+            showToast('Could not load documents: ' + dRes.error.message, 'warning');
+            state.isLoadingCloud = false;
+            renderAll();
+            return false;
+          }
           state.docs = dRes.data || [];
-          state.packs = pRes.data || [];
-          state.links = lRes.data || [];
+          state.packs = (pRes && !pRes.error && pRes.data) ? pRes.data : state.packs;
+          state.links = (lRes && !lRes.error && lRes.data) ? lRes.data : state.links;
           state.isLoadingCloud = false;
+          if (typeof vtSaveOfflineSnapshot === 'function') vtSaveOfflineSnapshot();
           renderAll();
 
           // Load on-device files immediately + fetch signed URLs only for cloud-synced docs
@@ -2274,6 +2311,15 @@
               renderAll();
             }
           }
+          return true;
+        } catch (err) {
+          if (vtIsNetworkErr(err)) {
+            await vtRestoreLocalSnapshotToUi();
+            if (typeof vtShowOfflinePopup === 'function') vtShowOfflinePopup();
+            return false;
+          }
+          showToast('Could not sync vault right now', 'warning');
+          return false;
         } finally {
           state.isLoadingCloud = false;
         }
@@ -5560,8 +5606,8 @@
           text.textContent = 'Syncing vault…';
           setVisual(THRESHOLD + 6, true);
           try {
-            if (typeof syncFromCloud === 'function') { await syncFromCloud(); vtSaveOfflineSnapshot(); }
-            text.textContent = '✓ Vault updated';
+            const okSync = (typeof syncFromCloud === 'function') ? await syncFromCloud() : false;
+            text.textContent = okSync ? '✓ Vault updated' : 'Offline — saved docs';
             if (navigator.vibrate) try { navigator.vibrate(6); } catch (_) {}
           } catch (_) {
             text.textContent = 'Refresh failed';
@@ -6046,6 +6092,8 @@
           document.getElementById('authScreen')?.classList.add('hidden');
           document.body.style.overflow = '';
           renderAll();
+          ensureLocalUrlsLoaded().then((c) => { if (c) renderAll(); }).catch(() => {});
+          updateLocalStorageBadge();
         }
         showToast('Continuing in Offline Mode', 'info');
       });
@@ -6113,6 +6161,8 @@
               document.getElementById('authScreen')?.classList.add('hidden');
               document.body.style.overflow = '';
               renderAll();
+              ensureLocalUrlsLoaded().then((c) => { if (c) renderAll(); }).catch(() => {});
+              updateLocalStorageBadge();
             } else {
               showAuthScreen();
             }
